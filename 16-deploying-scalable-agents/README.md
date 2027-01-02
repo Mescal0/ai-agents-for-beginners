@@ -131,7 +131,7 @@ Scaling an agent is different from scaling a stateless web API, because each req
 
 **Model routing.** Not every request needs your most capable (and most expensive) model. Route simple requests — intent classification, short factual answers — to a small, fast model, and reserve the large model for genuine reasoning. Foundry's **Model Router** can do this for you, or you can implement a lightweight classifier yourself. You will build the DIY version in the lab.
 
-**Response caching.** Many support queries are near-duplicates ("how do I reset my password?"). Cache answers to common questions and serve them without hitting the model at all. Even a modest cache hit rate meaningfully cuts cost and latency.
+**Response caching.** Many support queries are near-duplicates ("how do I reset my password?"). Cache answers to common questions and serve them without hitting the model at all. Even a modest cache hit rate meaningfully cuts cost and latency. If the prompt includes customer data, put the customer in the cache key, or one customer can get another customer's answer.
 
 **Concurrency and backpressure.** Model providers have rate limits. Bound your concurrency, use retries with exponential backoff, and fail gracefully (a queued "we're on it" response beats a 500).
 
@@ -230,8 +230,9 @@ The notebook is organised so each production concern is a self-contained, runnab
 
 ```python
 async def handle_support_request(query: str, customer_id: str) -> str:
-    # 1. Serve from cache when we can.
-    cached = response_cache.get(normalize(query))
+    # 1. Serve from cache when we can. Answers can use customer memory, so the key includes the customer.
+    key = (customer_id, normalize(query))
+    cached = response_cache.get(key)
     if cached:
         return cached
 
@@ -245,7 +246,7 @@ async def handle_support_request(query: str, customer_id: str) -> str:
         response = await support_agent.run(query, model=model)
 
     # 4. Cache and return.
-    response_cache.set(normalize(query), response.text)
+    response_cache.set(key, response.text)
     return response.text
 ```
 
@@ -262,6 +263,14 @@ async def evaluation_gate(agent, test_cases, threshold: float = 0.8) -> bool:
     print(f"Evaluation pass rate: {pass_rate:.0%} (gate: {threshold:.0%})")
     return pass_rate >= threshold  # only deploy if the gate passes
 ```
+
+Each test case checks the one fact that makes the answer right, with a few accepted ways to write it:
+
+```python
+{"input": "How fast is standard shipping?", "expected": ["3-5", "3 to 5", "3 and 5", "three to five"]}
+```
+
+Leave out words that any on-topic answer repeats, such as "business days", because a wrong answer contains them too. The notebook also runs the gate on a known-bad agent to show that it gets blocked. Keyword matching can't see negation ("has not shipped" still contains "shipped"), so use an LLM-as-judge or a framework evaluator in production (see [Lesson 10](../10-ai-agents-production/README.md)).
 
 Read every line — the notebook keeps the primitives deliberately small so nothing is hidden behind a framework call.
 
